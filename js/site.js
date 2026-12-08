@@ -322,6 +322,8 @@
         d: parseFloat(box.getAttribute('data-d')),
         // still in the cover's own pose until the fade is over, so the two line up
         hold: true,
+        // the first time it is seen it stands up (below, "standing up")
+        enter: box.hasAttribute('data-enter'),
         // each one sways in its own way, the same way every time
         seed: (box.closest('a') || box).getAttribute('href'),
         // the whole tile turns it. The tile is a link: a drag turns it,
@@ -343,8 +345,6 @@
         common.wrap = box.getAttribute('data-wrap');
         common.foil = box.getAttribute('data-foil') || null;
         common.staples = parseInt(box.getAttribute('data-staples') || '0', 10);
-        // the first time it is seen it stands up (below, "standing up")
-        common.enter = box.hasAttribute('data-enter');
       }
       return m.build(common);
     }).then(function (inst) {
@@ -387,7 +387,10 @@
   }
 
   // ---- standing up ----------------------------------------------------------
-  // The first time a book is seen it arrives the way the books on regender.xyz
+  // Every tile on the wall arrives this one way: books, the website browsers
+  // and the photographs alike. (Below, a book stands for all three kinds of
+  // model; a photograph does the same with its picture, "photographs stand up
+  // too".) The first time a book is seen it arrives the way the books on regender.xyz
   // do, after the Twombly motion study: it stands up into place like someone
   // getting up from a chair and coming into focus. The stage fades, lifts and
   // de-blurs (css, .is-entering) while the book itself tips up from 20 degrees
@@ -415,7 +418,7 @@
       // the still goes under the book unseen, ready for when it sleeps
       if (still) still.classList.add('is-ready');
       box.classList.add('is-entering', 'is-live');
-      inst.arrive(delay);
+      if (inst.arrive) inst.arrive(delay);
       setTimeout(function () {
         if (tile) tile.classList.add('is-in');
         if (box._book === inst) inst.start();
@@ -443,6 +446,35 @@
     else {
       still.addEventListener('load', function () { (still.decode ? still.decode() : Promise.resolve()).then(show, show); }, { once: true });
       still.addEventListener('error', show, { once: true });
+    }
+  }
+
+  // ---- photographs stand up too ----------------------------------------------
+  // A photograph or print can't turn in a scene, so it stands up the way a
+  // book's still does when its model can't come: leaning back about its foot,
+  // it rises, comes into focus and fades up, on the books' own timings and in
+  // the same 140ms queue, once it is a fifth in view and decoded. A loop that
+  // will take its place waits until it has landed (img._landed, below).
+  function land(img) {
+    img._landed = true;
+    if (img._onLand) { var f = img._onLand; img._onLand = null; f(); }
+  }
+  function standPlate(img) {
+    var tile = img.closest('a.gal-link'), shown = false;
+    function show() {
+      if (shown || img.classList.contains('is-ready')) return;
+      shown = true;
+      var delay = enterDelay();
+      img.style.setProperty('--enter-delay', delay + 'ms');
+      img.classList.add('is-standing', 'is-ready');
+      setTimeout(function () { if (tile) tile.classList.add('is-in'); }, delay);
+      setTimeout(function () { img.classList.remove('is-standing'); land(img); }, delay + 1400);
+    }
+    function decoded() { (img.decode ? img.decode() : Promise.resolve()).then(show, show); }
+    if (img.complete && img.naturalWidth) decoded();
+    else {
+      img.addEventListener('load', decoded, { once: true });
+      img.addEventListener('error', show, { once: true });
     }
   }
 
@@ -515,7 +547,7 @@
           if (tile) tile.classList.add('is-in');
         });
       });
-      setTimeout(function () { img.classList.remove('is-arriving'); }, reduce ? 0 : 1100);
+      setTimeout(function () { img.classList.remove('is-arriving'); land(img); }, reduce ? 0 : 1100);
     }
     function decoded() { (img.decode ? img.decode() : Promise.resolve()).then(show, show); }
     if (img.complete && img.naturalWidth) decoded();
@@ -526,19 +558,22 @@
   }
 
   function initBooks(scope) {
-    // Books (not the websites or the toy) stand up the first time they are
-    // seen, where there is motion, WebGL's way of loading and data to spend;
-    // their stills are not shown first. Everywhere else the still arrives as
-    // any picture does.
+    // Every tile stands up the first time it is seen, where there is motion,
+    // a way to tell it has been seen and data to spend: books, the website
+    // browsers and the photographs the same way. A model's still is not shown
+    // first. Without those, every picture simply arrives.
     var save = navigator.connection && navigator.connection.saveData;
     var standing = !reduce && !save && !!window.IntersectionObserver && !!window.Promise;
+    var plates = [];
     if (standing) {
-      [].forEach.call(scope.querySelectorAll('[data-book][data-wrap]'), function (box) {
+      [].forEach.call(scope.querySelectorAll('[data-book]'), function (box) {
         box.setAttribute('data-enter', '');
       });
     }
     [].forEach.call(scope.querySelectorAll('.plate img'), function (img) {
-      if (!img.closest('[data-enter]')) arrive(img);
+      if (img.closest('[data-enter]')) return;
+      if (standing && !img.classList.contains('gal-still')) plates.push(img);
+      else arrive(img);
     });
     // Plates that move. On a wide screen, for anyone who has not asked for
     // less motion, the loop loads out of sight and takes the photograph's
@@ -563,11 +598,16 @@
         v.poster = img.dataset.loopPoster;
         v.src = img.dataset.loop;
         v.addEventListener('playing', function () {
-          if (!img.parentNode) return;
-          v.className = '';
-          img.parentNode.replaceChild(v, img);
-          var tile = v.closest('a.gal-link');
-          if (tile) tile.classList.add('is-in');
+          // it takes the photograph's place only once the photograph has
+          // landed, so the entrance is never cut short
+          function swap() {
+            if (!img.parentNode) return;
+            v.className = '';
+            img.parentNode.replaceChild(v, img);
+            var tile = v.closest('a.gal-link');
+            if (tile) tile.classList.add('is-in');
+          }
+          if (img._landed) swap(); else img._onLand = swap;
         }, { once: true });
         img.parentNode.appendChild(v);
         var p = v.play();
@@ -578,6 +618,20 @@
     [].forEach.call(scope.querySelectorAll('a.gal-link'), function (a) {
       if (!a.querySelector('.plate img')) a.classList.add('is-in');
     });
+    if (plates.length) {
+      var plateIO = new IntersectionObserver(function (entries) {
+        entries.forEach(function (e) {
+          if (!e.isIntersecting) return;
+          plateIO.unobserve(e.target);
+          standPlate(e.target._img);
+        });
+      }, { threshold: 0.2 });
+      plates.forEach(function (img) {
+        var at = img.closest('.plate') || img;
+        at._img = img;
+        plateIO.observe(at);
+      });
+    }
     books = [].slice.call(scope.querySelectorAll('[data-book]'));
     if (!books.length) return;
     if (save || !window.IntersectionObserver) return;
