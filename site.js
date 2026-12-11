@@ -403,6 +403,59 @@
   // over it later as it always has. Only once: a book woken again after
   // scrolling away comes back over its still.
   var enterIO = null, nextEnterAt = 0;
+
+  // ---- in reading order ------------------------------------------------------
+  // Tiles stand up in the order you read the wall, top left to bottom right,
+  // whatever comes off the network first: a photograph is ready long before a
+  // book's model, and would otherwise jump the queue. A tile that is ready
+  // waits for every tile before it that has been seen and not yet stood up,
+  // and for any tile to its left in its own row that is on screen. A tile that
+  // has been seen for seven seconds without standing up stops holding the rest
+  // back, so one slow model never freezes the wall.
+  var line = [], lineTimer = 0;
+  function seenAt(tile) {
+    if (tile && !tile._seenAt) {
+      tile._seenAt = performance.now();
+      setTimeout(flushLine, 7050);
+    }
+  }
+  function onScreen(r) { return r.bottom > 0 && r.top < window.innerHeight; }
+  function inTurn(tile, go) {
+    if (!tile || tile._order === undefined) { go(); return; }
+    // already stood up in its turn (a book that went back to its still): now
+    if (tile._entered) { go(); return; }
+    if (tile._go) return;
+    tile._go = go;
+    flushLine();
+  }
+  function flushLine() {
+    clearTimeout(lineTimer);
+    var now = performance.now(), held = false, waiting = false, rowTop = null;
+    for (var i = 0; i < line.length; i++) {
+      var tile = line[i];
+      if (tile._entered) continue;
+      // a row is the wall's grid row: the cells in it share a top
+      var top = (tile.closest('.gal-cell') || tile).getBoundingClientRect().top;
+      // a new row: a tile still unseen on the row above no longer counts
+      if (rowTop !== null && Math.abs(top - rowTop) > 2) rowTop = null;
+      if (tile._go && !held && rowTop === null) {
+        var go = tile._go;
+        tile._go = null;
+        tile._entered = true;
+        go();
+        continue;
+      }
+      if (tile._go) waiting = true;
+      if (tile._seenAt) {
+        if (now - tile._seenAt < 7000) held = true;
+      } else if (onScreen(tile.getBoundingClientRect())) {
+        rowTop = top;
+      }
+    }
+    // something is ready and held: look again shortly, in case the page moved
+    if (waiting) lineTimer = setTimeout(flushLine, 250);
+  }
+
   function enterDelay() {
     var now = performance.now(), at = Math.max(now + 120, nextEnterAt);
     nextEnterAt = at + 140;
@@ -411,22 +464,27 @@
   function standUp(box) {
     if (!box.hasAttribute('data-enter') || !box._seen) return;
     if (box._book) {
-      var inst = box._book, delay = enterDelay();
-      var still = box.querySelector('.gal-still'), tile = box.closest('a.gal-link');
-      box.removeAttribute('data-enter');
-      box.style.setProperty('--enter-delay', delay + 'ms');
-      // the still goes under the book unseen, ready for when it sleeps
-      if (still) still.classList.add('is-ready');
-      box.classList.add('is-entering', 'is-live');
-      if (inst.arrive) inst.arrive(delay);
-      setTimeout(function () {
-        if (tile) tile.classList.add('is-in');
-        if (box._book === inst) inst.start();
-      }, delay);
-      setTimeout(function () { box.classList.remove('is-entering'); }, delay + 1400);
+      inTurn(box.closest('a.gal-link'), function () { enterBook(box); });
     } else if (box._failed || box._late) {
       standStill(box);
     }
+  }
+  function enterBook(box) {
+    // put back to sleep while it waited its turn: its cover stands in
+    if (!box._book) { standStill(box); return; }
+    var inst = box._book, delay = enterDelay();
+    var still = box.querySelector('.gal-still'), tile = box.closest('a.gal-link');
+    box.removeAttribute('data-enter');
+    box.style.setProperty('--enter-delay', delay + 'ms');
+    // the still goes under the book unseen, ready for when it sleeps
+    if (still) still.classList.add('is-ready');
+    box.classList.add('is-entering', 'is-live');
+    if (inst.arrive) inst.arrive(delay);
+    setTimeout(function () {
+      if (tile) tile.classList.add('is-in');
+      if (box._book === inst) inst.start();
+    }, delay);
+    setTimeout(function () { box.classList.remove('is-entering'); }, delay + 1400);
   }
   function standStill(box) {
     box.removeAttribute('data-enter');
@@ -436,6 +494,10 @@
     function show() {
       if (shown || still.classList.contains('is-ready')) return;
       shown = true;
+      inTurn(tile, rise);
+    }
+    function rise() {
+      if (still.classList.contains('is-ready')) return;
       var delay = enterDelay();
       still.style.setProperty('--enter-delay', delay + 'ms');
       still.classList.add('is-standing', 'is-ready');
@@ -464,6 +526,9 @@
     function show() {
       if (shown || img.classList.contains('is-ready')) return;
       shown = true;
+      inTurn(tile, rise);
+    }
+    function rise() {
       var delay = enterDelay();
       img.style.setProperty('--enter-delay', delay + 'ms');
       img.classList.add('is-standing', 'is-ready');
@@ -482,7 +547,8 @@
   // page in turn and the first to be ready would be caught half-faded when the
   // thread came back. The nearest to the middle of the screen goes first, and
   // only once its still has arrived, so the book never fades in over a picture
-  // that is itself still fading in.
+  // that is itself still fading in. While tiles are still standing up, the ones
+  // on screen go first in reading order, so the line above is not kept waiting.
   var wakeQueue = [], waking = false;
   function queueWake(box) {
     if (box._book || box._waking || box._queued) return;
@@ -494,7 +560,12 @@
     if (waking || !wakeQueue.length) return;
     var mid = window.innerHeight / 2;
     var dist = function (b) { var r = b.getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - mid); };
-    wakeQueue.sort(function (a, b) { return dist(a) - dist(b); });
+    var key = function (b) {
+      var t = b.closest('a.gal-link');
+      if (b.hasAttribute('data-enter') && t && t._order !== undefined && onScreen(b.getBoundingClientRect())) return t._order - 1e6;
+      return dist(b);
+    };
+    wakeQueue.sort(function (a, b) { return key(a) - key(b); });
     var next = null;
     for (var i = 0; i < wakeQueue.length; i++) {
       var still = wakeQueue[i].querySelector('.gal-still');
@@ -569,6 +640,12 @@
       [].forEach.call(scope.querySelectorAll('[data-book]'), function (box) {
         box.setAttribute('data-enter', '');
       });
+      line = [];
+      [].forEach.call(scope.querySelectorAll('a.gal-link'), function (a) {
+        if (!a.querySelector('[data-enter], .plate img:not(.gal-still)')) return;
+        a._order = line.length;
+        line.push(a);
+      });
     }
     [].forEach.call(scope.querySelectorAll('.plate img'), function (img) {
       if (img.closest('[data-enter]')) return;
@@ -623,6 +700,7 @@
         entries.forEach(function (e) {
           if (!e.isIntersecting) return;
           plateIO.unobserve(e.target);
+          seenAt(e.target.closest('a.gal-link'));
           standPlate(e.target._img);
         });
       }, { threshold: 0.2 });
@@ -642,6 +720,7 @@
           var box = e.target;
           enterIO.unobserve(box);
           box._seen = true;
+          seenAt(box.closest('a.gal-link'));
           setTimeout(function () { box._late = true; standUp(box); }, 6000);
           standUp(box);
         });
