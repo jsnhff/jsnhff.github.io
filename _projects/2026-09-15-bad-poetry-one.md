@@ -1,6 +1,10 @@
 ---
 layout: project
 title:  "Bad Poetry One"
+# Hidden Dec 14, 2026 while Bad Poetry is reframed as an AI poetry quarterly.
+# Jekyll leaves an unpublished project out of the studio wall and builds no
+# page for it. To bring it back, delete this line or set it to true.
+published: false
 date:   2026-09-15
 category: book
 image_path: "/images/bad-poetry-one/jhuff-bad-poetry-one-"
